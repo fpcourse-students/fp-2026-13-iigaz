@@ -2,6 +2,7 @@
 module Level1 where
 
 import Control.Monad.Except (MonadError, throwError)
+import Control.Monad (foldM)
 import Data.Bifunctor (bimap)
 import Data.Map qualified as Map
 import Data.Set qualified as Set
@@ -26,9 +27,23 @@ equations env@(Env types) term expected = case term of
   Var name -> case Map.lookup name types of
     Nothing -> throwError ("Свободная переменная: " <> name)
     Just ty -> pure [(expected, ty)]
-  Lam _ _ -> todo "equations.Lam"
-  App _ _ -> todo "equations.App"
-  If {} -> todo "equations.If"
+  Lam var body -> do
+    tVar <- fresh
+    tBody <- fresh
+    bodyEqs <- equations (Env $ Map.insert var tVar types) body tBody
+    pure ((expected, tVar :-> tBody) : bodyEqs)
+  App l r -> do
+    tArg <- fresh
+    tReturn <- fresh
+    left <- equations env l (tArg :-> tReturn)
+    right <- equations env r tArg
+    pure ((expected, tReturn) : left ++ right)
+  If c t f -> do
+    tReturn <- fresh
+    cond <- equations env c TBool
+    true <- equations env t tReturn
+    false <- equations env f tReturn
+    pure ((expected, tReturn) : cond ++ true ++ false)
 
 
 -- 1.2. Главный унификатор.
@@ -37,8 +52,19 @@ equations env@(Env types) term expected = case term of
 -- сообщите причину отказа.
 
 unify :: MonadError String m => Ty -> Ty -> m SubstTy
-unify = todo "unify"
-
+unify (a :-> b) (c :-> d) = do
+  subArg <- unify a c
+  subRet <- unify (appSubstTy subArg b) (appSubstTy subArg d)
+  pure $ subRet <> subArg
+unify TInt TInt = pure mempty
+unify TBool TBool = pure mempty
+unify (TVar a) (TVar b) = pure $
+  if a == b then mempty else substTyOf [(a, TVar b)]
+unify (TVar a) ty = if Set.member a $ freeTVars ty then
+  throwError $ show a ++ " is in free vars of " ++ show ty
+  else pure $ substTyOf [(a, ty)]
+unify ty (TVar a) = unify (TVar a) ty
+unify a b = throwError $ "Could not unify types: " ++ show a ++ " and " ++ show b
 
 -- 1.3. Решение системы уравнений.
 --
@@ -47,7 +73,9 @@ unify = todo "unify"
 -- В Types даны применение и композиция подстановок.
 
 solve :: MonadError String m => [Equation] -> m SubstTy
-solve = todo "solve"
+solve = foldM solveEq mempty
+  where solveEq subs (ty, ty') =
+          flip mappend subs <$> unify (appSubstTy subs ty) (appSubstTy subs ty')
 
 
 -- 1.4. Главный тип замкнутого терма.
@@ -56,5 +84,8 @@ solve = todo "solve"
 -- к типу корня. Если у терма нет типа, верните ошибку.
 
 inferClosed :: Expr -> Either String Ty
-inferClosed _term = runInfer do
-  todo "inferClosed"
+inferClosed term = runInfer do
+  tVar <- fresh
+  eqs <- equations (envOf []) term tVar
+  solution <- solve eqs
+  pure $ appSubstTy solution tVar
